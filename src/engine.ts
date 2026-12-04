@@ -13,7 +13,42 @@ import { parseAssistantOutput, cleanAssistantReply } from './utils/sanitizer.js'
 
 export { cleanAssistantReply, parseAssistantOutput };
 
-export const ENGINE_VERSION = typeof process !== 'undefined' && process.env?.ENGINE_VERSION ? process.env.ENGINE_VERSION : '0.1.20';
+export const ENGINE_VERSION = typeof process !== 'undefined' && process.env?.ENGINE_VERSION ? process.env.ENGINE_VERSION : '0.1.21';
+
+const SENSITIVE_QUERY_PARAM_RE = /^(?:token|access_token|id_token|refresh_token|api[_-]?key|key|secret|password|passwd|code|session|session_id|sig|signature|auth|jwt)$/i;
+
+export function sanitizePageUrlForRelay(rawUrl: string | undefined): string | undefined {
+  if (!rawUrl) return undefined;
+  try {
+    const parsed = new URL(rawUrl);
+    for (const key of Array.from(parsed.searchParams.keys())) {
+      if (SENSITIVE_QUERY_PARAM_RE.test(key)) {
+        parsed.searchParams.set(key, '[REDACTED]');
+      }
+    }
+    // Strip OAuth implicit-flow fragments like `#access_token=...`
+    if (parsed.hash && /(?:access_token|id_token|api_key|token|secret)=/i.test(parsed.hash)) {
+      parsed.hash = '';
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+function safeParseToolArgs(raw: unknown): Record<string, any> {
+  if (!raw) return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, any>;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : { query: raw };
+    } catch {
+      return { query: raw };
+    }
+  }
+  return {};
+}
 
 export const DEFAULT_SYSTEM_PROMPT = `You are docmd assistant — a professional, precise, and concise technical AI assistant for this documentation site.
 
@@ -676,7 +711,7 @@ export class DocmdAssistantEngine {
         projectId: opts.projectId,
         siteId: opts.projectId,
         message: userMessage,
-        pageUrl: typeof location !== 'undefined' ? location.href : undefined,
+        pageUrl: typeof location !== 'undefined' ? sanitizePageUrlForRelay(location.href) : undefined,
         pageTitle: typeof document !== 'undefined' ? document.title : undefined,
         history: mappedHistory,
         systemPrompt: this.systemPrompt,
@@ -746,7 +781,7 @@ export class DocmdAssistantEngine {
       if (data.tool_calls && Array.isArray(data.tool_calls) && data.tool_calls.length > 0) {
         for (const tc of data.tool_calls) {
           const toolName = tc.name || tc.function?.name;
-          const toolArgs = typeof tc.arguments === 'string' ? JSON.parse(tc.arguments) : (tc.arguments || tc.args || {});
+          const toolArgs = safeParseToolArgs(tc.arguments ?? tc.function?.arguments ?? tc.args);
           if (toolName && this.tools.has(toolName)) {
             toolCallsToExecute.push({
               id: tc.id || `call_${Date.now()}`,
@@ -908,7 +943,7 @@ export class DocmdAssistantEngine {
         projectId: opts.projectId,
         siteId: opts.projectId,
         message: userMessage,
-        pageUrl: typeof location !== 'undefined' ? location.href : undefined,
+        pageUrl: typeof location !== 'undefined' ? sanitizePageUrlForRelay(location.href) : undefined,
         pageTitle: typeof document !== 'undefined' ? document.title : undefined,
         history: mappedHistory,
         systemPrompt: this.systemPrompt,
@@ -991,7 +1026,7 @@ export class DocmdAssistantEngine {
             toolCallsToExecute.push({
               id: tc.id || `call_${Date.now()}`,
               name: tc.name || tc.function?.name,
-              args: typeof tc.arguments === 'string' ? JSON.parse(tc.arguments) : (tc.arguments || tc.args || {})
+              args: safeParseToolArgs(tc.arguments ?? tc.function?.arguments ?? tc.args)
             });
           }
         } else if (parsed.extractedToolCalls.length > 0) {
@@ -1166,7 +1201,7 @@ export class DocmdAssistantEngine {
       if (sseToolCalls.length > 0) {
         for (const tc of sseToolCalls) {
           const toolName = tc.name || tc.function?.name;
-          const toolArgs = typeof tc.arguments === 'string' ? JSON.parse(tc.arguments) : (tc.arguments || tc.args || {});
+          const toolArgs = safeParseToolArgs(tc.arguments ?? tc.function?.arguments ?? tc.args);
           if (toolName && this.tools.has(toolName)) {
             toolCallsToExecute.push({
               id: tc.id || `call_${Date.now()}`,

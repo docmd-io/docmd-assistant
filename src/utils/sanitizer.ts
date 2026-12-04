@@ -128,8 +128,9 @@ export function parseAssistantOutput(raw: string, knownToolNames?: string[]): Pa
   // 5. Functional invocation notation: call:search_documentation{...} or search_documentation(query="...")
   if (knownToolNames && knownToolNames.length > 0) {
     for (const toolName of knownToolNames) {
+      const escapedToolName = toolName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       // Functional: search_documentation({"query": "..."}) or search_documentation(query="...")
-      const funcRegex = new RegExp(`(?:call:|invoke:)?\\b${toolName}\\s*\\(([\\s\\S]*?)\\)`, 'g');
+      const funcRegex = new RegExp(`(?:call:|invoke:)?\\b${escapedToolName}\\s*\\(([\\s\\S]*?)\\)`, 'g');
       text = text.replace(funcRegex, (_match, innerArgs) => {
         let args: Record<string, any> = {};
         const trimmed = innerArgs.trim();
@@ -197,6 +198,7 @@ function parseFunctionalArgs(argStr: string): Record<string, any> {
   while ((match = paramRegex.exec(trimmed)) !== null) {
     matchedAny = true;
     const key = match[1];
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
     const val = match[2] ?? match[3] ?? match[4] ?? match[5];
     if (val !== undefined) {
       if (val.startsWith('{') && val.endsWith('}')) {

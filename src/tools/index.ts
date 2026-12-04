@@ -1,13 +1,91 @@
 import { AssistantTool, SearchResultItem } from '../types.js';
 
+/**
+ * Blocks loopback, link-local, cloud metadata (169.254.169.254), and RFC1918 private hosts
+ * when external URL fetching is enabled (CWE-918 SSRF & local network exfiltration defense).
+ */
+export function isPrivateOrMetadataHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '::' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal'
+  ) {
+    return true;
+  }
+
+  // IPv6 loopback / unique-local (fc00::/7) / link-local (fe80::/10) / IPv4-mapped (::ffff:...)
+  if (host.includes(':')) {
+    if (
+      host.startsWith('fe80:') ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('::ffff:')
+    ) {
+      return true;
+    }
+  }
+
+  // IPv4 dotted quad checks
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 169 && b === 254) return true; // AWS/GCP/Azure metadata 169.254.169.254
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+  }
+
+  return false;
+}
+
+/**
+ * Validates that a navigation target is strictly same-origin HTTP(S) or an in-page `#anchor`,
+ * blocking `javascript:`, `data:`, `vbscript:`, `//evil.com`, and external phishing redirects (CWE-79 / CWE-601).
+ */
+export function resolveSafeSameOriginUrl(rawPath: string, currentOrigin: string): string | null {
+  if (typeof rawPath !== 'string') return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+
+  // Reject protocol-relative URLs (`//evil.com`) and dangerous schemes upfront
+  if (trimmed.startsWith('//') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.origin !== currentOrigin) {
+        return null;
+      }
+      return parsed.pathname + parsed.search + parsed.hash;
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    const parsed = new URL(trimmed, currentOrigin);
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.origin !== currentOrigin) {
+      return null;
+    }
+    return trimmed.startsWith('#') ? parsed.hash : parsed.pathname + parsed.search + parsed.hash;
+  } catch {
+    return null;
+  }
+}
+
 function extractStructuredContent(mainContent: Element): string {
   const clone = mainContent.cloneNode(true) as HTMLElement;
 
-  // Remove non-content elements
   const removeSelectors = 'script, style, noscript, nav, aside, footer, header, svg, .sidebar, .toc, .docmd-ai-drawer, .docmd-ai-bar, [aria-hidden="true"]';
   clone.querySelectorAll(removeSelectors).forEach(el => el.remove());
 
-  // Preserve pre/code blocks with indentation and newlines intact
   clone.querySelectorAll('pre').forEach((pre) => {
     const code = pre.querySelector('code');
     const lang = code?.className?.match(/language-([a-z0-9_-]+)/i)?.[1] || '';
@@ -17,7 +95,6 @@ function extractStructuredContent(mainContent: Element): string {
     pre.replaceWith(marker);
   });
 
-  // Convert headings
   for (let lvl = 1; lvl <= 6; lvl++) {
     const hashes = '#'.repeat(lvl);
     clone.querySelectorAll(`h${lvl}`).forEach(h => {
@@ -30,7 +107,6 @@ function extractStructuredContent(mainContent: Element): string {
     });
   }
 
-  // Convert list items
   clone.querySelectorAll('li').forEach(li => {
     const t = (li.textContent || '').trim();
     if (t) {
@@ -40,7 +116,6 @@ function extractStructuredContent(mainContent: Element): string {
     }
   });
 
-  // Convert paragraphs
   clone.querySelectorAll('p').forEach(p => {
     const t = (p.textContent || '').trim();
     if (t) {
@@ -85,8 +160,7 @@ export function createStandardTools(
             console.warn('[docmd-assistant] Custom search failed:', err);
           }
         }
-        
-        // Fallback DOM Header & Content Scraper
+
         if (typeof document !== 'undefined') {
           const results: SearchResultItem[] = [];
           const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4, section'));
@@ -123,18 +197,35 @@ export function createStandardTools(
         required: ['path']
       },
       execute: async ({ path }: { path: string }) => {
-        if (typeof window !== 'undefined' && path) {
-          if (path.startsWith('#')) {
-            const target = document.querySelector(path);
-            if (target) {
-              target.scrollIntoView({ behavior: 'smooth' });
-              return { success: true, navigatedTo: path };
+        if (typeof window === 'undefined' || !path) {
+          return { success: false, reason: 'Window object unavailable' };
+        }
+
+        const safeTarget = resolveSafeSameOriginUrl(path, window.location.origin);
+        if (!safeTarget) {
+          return { success: false, reason: 'Blocked unsafe or cross-origin navigation target' };
+        }
+
+        if (safeTarget.startsWith('#')) {
+          const rawId = decodeURIComponent(safeTarget.slice(1));
+          let target: Element | null = typeof document.getElementById === 'function'
+            ? document.getElementById(rawId)
+            : null;
+          if (!target) {
+            try {
+              target = document.querySelector(safeTarget);
+            } catch {
+              target = null;
             }
           }
-          window.location.href = path;
-          return { success: true, navigatedTo: path };
+          if (target) {
+            target.scrollIntoView({ behavior: 'smooth' });
+            return { success: true, navigatedTo: safeTarget };
+          }
         }
-        return { success: false, reason: 'Window object unavailable' };
+
+        window.location.href = safeTarget;
+        return { success: true, navigatedTo: safeTarget };
       }
     },
     {
@@ -148,7 +239,7 @@ export function createStandardTools(
         required: ['code']
       },
       execute: async ({ code }: { code: string }) => {
-        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof code === 'string') {
           await navigator.clipboard.writeText(code);
           return { success: true, copiedLength: code.length };
         }
@@ -165,25 +256,57 @@ export function createStandardTools(
         },
         required: ['path']
       },
-      execute: async ({ path: pagePath }: { path: string }) => {
+      execute: async ({ path: pagePath }: { path: string }, ctx?: { engine?: any }) => {
+        if (typeof pagePath !== 'string' || !pagePath.trim()) {
+          return { error: 'Invalid page path' };
+        }
+
         if (customReader) {
-          try {
-            const res = await customReader(pagePath);
-            if (typeof res === 'string') {
-              return { path: pagePath, content: res };
+          // Only delegate relative/same-site paths to customReader unless external URLs are explicitly enabled
+          const isExternalInput = /^https?:\/\//i.test(pagePath.trim());
+          if (!isExternalInput || ctx?.engine?.isFetchExternalUrlsEnabled?.() === true) {
+            try {
+              const res = await customReader(pagePath);
+              if (typeof res === 'string') {
+                return { path: pagePath, content: res };
+              }
+              return { path: pagePath, title: res.title, content: res.content || '' };
+            } catch (err) {
+              console.warn('[docmd-assistant] Custom reader failed:', err);
             }
-            return { path: pagePath, title: res.title, content: res.content || '' };
-          } catch (err) {
-            console.warn('[docmd-assistant] Custom reader failed:', err);
           }
         }
 
         if (typeof window === 'undefined') {
           return { error: 'Window context unavailable' };
         }
+
+        let parsed: URL;
         try {
-          const targetUrl = pagePath.startsWith('http') ? pagePath : window.location.origin + (pagePath.startsWith('/') ? pagePath : '/' + pagePath);
-          const res = await fetch(targetUrl);
+          parsed = new URL(pagePath.trim(), window.location.origin);
+        } catch {
+          return { error: `Invalid URL for ${pagePath}` };
+        }
+
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return { error: 'Unsupported URL protocol' };
+        }
+
+        const isExternal = parsed.origin !== window.location.origin;
+        if (isExternal) {
+          if (ctx?.engine?.isFetchExternalUrlsEnabled?.() !== true) {
+            return { error: 'External URL fetching is disabled for this assistant.' };
+          }
+          if (isPrivateOrMetadataHost(parsed.hostname)) {
+            return { error: 'Blocked private, loopback, or metadata network address.' };
+          }
+        }
+
+        try {
+          const fetchOpts: RequestInit = isExternal
+            ? { credentials: 'omit', referrerPolicy: 'no-referrer' }
+            : {};
+          const res = await fetch(parsed.toString(), fetchOpts);
           if (res.ok) {
             const html = await res.text();
             const parser = new DOMParser();

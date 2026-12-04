@@ -1,6 +1,12 @@
 import assert from 'node:assert';
 import http from 'node:http';
-import { DocmdAssistantEngine } from '../dist/index.js';
+import {
+  DocmdAssistantEngine,
+  createStandardTools,
+  isPrivateOrMetadataHost,
+  resolveSafeSameOriginUrl,
+  sanitizePageUrlForRelay
+} from '../dist/index.js';
 
 console.log('Running DocmdAssistantEngine relay & prompt test suite...');
 
@@ -275,6 +281,75 @@ try {
     assert(threw, 'Engine must throw on relay rejection');
     assert.strictEqual(engine.getHistory().length, initialHistoryLength, 'Dangling user message must be rolled back on error');
     console.log('✅ Test 6 Passed: Conversation history rolls back on error');
+  }
+
+  // Test 7: Security & privacy hardening (XSS/open-redirect, external URL SSRF, token redaction, malformed tool JSON)
+  {
+    assert.strictEqual(resolveSafeSameOriginUrl('javascript:alert(1)', 'https://docs.docmd.io'), null);
+    assert.strictEqual(resolveSafeSameOriginUrl('data:text/html,<script>alert(1)</script>', 'https://docs.docmd.io'), null);
+    assert.strictEqual(resolveSafeSameOriginUrl('https://evil.example.com/phish', 'https://docs.docmd.io'), null);
+    assert.strictEqual(resolveSafeSameOriginUrl('//evil.example.com/phish', 'https://docs.docmd.io'), null);
+    assert.strictEqual(resolveSafeSameOriginUrl('/getting-started#install', 'https://docs.docmd.io'), '/getting-started#install');
+    assert.strictEqual(resolveSafeSameOriginUrl('#overview', 'https://docs.docmd.io'), '#overview');
+
+    assert.strictEqual(isPrivateOrMetadataHost('localhost'), true);
+    assert.strictEqual(isPrivateOrMetadataHost('127.0.0.1'), true);
+    assert.strictEqual(isPrivateOrMetadataHost('169.254.169.254'), true);
+    assert.strictEqual(isPrivateOrMetadataHost('192.168.1.10'), true);
+    assert.strictEqual(isPrivateOrMetadataHost('10.0.0.5'), true);
+    assert.strictEqual(isPrivateOrMetadataHost('172.20.0.1'), true);
+    assert.strictEqual(isPrivateOrMetadataHost('docs.docmd.io'), false);
+
+    const scrubbedUrl = sanitizePageUrlForRelay('https://docs.docmd.io/guide?token=secret123&page=2#access_token=abc');
+    assert(!scrubbedUrl.includes('secret123'), 'Query token must be redacted');
+    assert(!scrubbedUrl.includes('access_token=abc'), 'OAuth hash token must be stripped');
+    assert(scrubbedUrl.includes('page=2'), 'Safe query param must remain');
+
+    // Verify read_documentation_page blocks external URLs by default under mocked window
+    const prevWindow = globalThis.window;
+    globalThis.window = { location: { origin: 'https://docs.docmd.io', pathname: '/', href: 'https://docs.docmd.io/' } };
+    try {
+      const tools = createStandardTools();
+      const engineDefault = new DocmdAssistantEngine({ endpoint, projectId: 'test-project', tools });
+      const blockedExt = await engineDefault.executeTool('read_documentation_page', { path: 'https://example.com/secret' });
+      assert(blockedExt.error && blockedExt.error.includes('disabled'), 'External URL fetch must be blocked when fetchExternalUrls is false');
+
+      const blockedJsNav = await engineDefault.executeTool('navigate_to_page', { path: 'javascript:alert(1)' });
+      assert.strictEqual(blockedJsNav.success, false, 'javascript: navigation must be blocked');
+
+      const engineExt = new DocmdAssistantEngine({ endpoint, projectId: 'test-project', fetchExternalUrls: true, tools });
+      const blockedSsrf = await engineExt.executeTool('read_documentation_page', { path: 'http://169.254.169.254/latest/meta-data/' });
+      assert(blockedSsrf.error && blockedSsrf.error.includes('Blocked private'), 'Cloud metadata SSRF must be blocked even when fetchExternalUrls is true');
+    } finally {
+      if (prevWindow === undefined) delete globalThis.window;
+      else globalThis.window = prevWindow;
+    }
+
+    // Verify malformed stringified tool arguments do not crash sendMessage
+    recordedRequests = [];
+    mockResponses = [
+      {
+        tool_calls: [
+          {
+            id: 'call_bad_json',
+            name: 'search_documentation',
+            arguments: '{unclosed json query'
+          }
+        ]
+      },
+      { text: 'Recovered cleanly from malformed tool JSON.' }
+    ];
+    const engineResilient = new DocmdAssistantEngine({ endpoint, projectId: 'test-project' });
+    engineResilient.registerTool({
+      name: 'search_documentation',
+      description: 'Search docs',
+      parameters: { type: 'object', properties: { query: { type: 'string' } } },
+      execute: async ({ query }) => [{ title: 'Result', url: '/', snippet: String(query) }]
+    });
+    const recovered = await engineResilient.sendMessage('Test malformed tool arguments');
+    assert.strictEqual(recovered.message, 'Recovered cleanly from malformed tool JSON.');
+
+    console.log('✅ Test 7 Passed: Security & privacy hardening verified');
   }
 
   console.log('\n🎉 ALL DocmdAssistantEngine relay & prompt tests PASSED successfully!\n');
