@@ -261,9 +261,31 @@ export function createStandardTools(
           return { error: 'Invalid page path' };
         }
 
+        const rawPath = pagePath.trim();
+        const isProtocolRelative = rawPath.startsWith('//');
+        const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(rawPath);
+
         if (customReader) {
-          // Only delegate relative/same-site paths to customReader unless external URLs are explicitly enabled
-          const isExternalInput = /^https?:\/\//i.test(pagePath.trim());
+          // Resolve against current origin when available so protocol-relative URLs (//host) cannot bypass external gate
+          let isExternalInput = hasScheme || isProtocolRelative;
+          let blockedPrivate = false;
+          if (typeof window !== 'undefined') {
+            try {
+              const checkUrl = new URL(rawPath, window.location.origin);
+              if (checkUrl.protocol !== 'http:' && checkUrl.protocol !== 'https:') {
+                return { error: 'Unsupported URL protocol' };
+              }
+              isExternalInput = checkUrl.origin !== window.location.origin;
+              if (isExternalInput && isPrivateOrMetadataHost(checkUrl.hostname)) {
+                blockedPrivate = true;
+              }
+            } catch {
+              return { error: `Invalid URL for ${pagePath}` };
+            }
+          }
+          if (blockedPrivate) {
+            return { error: 'Blocked private, loopback, or metadata network address.' };
+          }
           if (!isExternalInput || ctx?.engine?.isFetchExternalUrlsEnabled?.() === true) {
             try {
               const res = await customReader(pagePath);
@@ -274,6 +296,8 @@ export function createStandardTools(
             } catch (err) {
               console.warn('[docmd-assistant] Custom reader failed:', err);
             }
+          } else {
+            return { error: 'External URL fetching is disabled for this assistant.' };
           }
         }
 
