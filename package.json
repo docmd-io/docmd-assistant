@@ -1,6 +1,6 @@
 {
   "name": "docmd-assistant",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "description": "Universal headless AI Assistant engine with extensible tool execution and custom relay support.",
   "type": "module",
   "main": "dist/index.js",
@@ -35,10 +35,10 @@
     "node": ">=20.0.0"
   },
   "dependencies": {
-    "aiplug": "^0.2.3"
+    "aiplug": "^0.2.5"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2"
   },
