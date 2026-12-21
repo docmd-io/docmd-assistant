@@ -352,6 +352,24 @@ try {
     console.log('✅ Test 7 Passed: Security & privacy hardening verified');
   }
 
+  // Test 8: Thinking defaults to false for fast answers and honours explicit opt-in
+  {
+    recordedRequests = [];
+    mockResponses = [{ text: 'Fast answer.' }, { text: 'Deep answer.' }];
+
+    const engineFast = new DocmdAssistantEngine({ endpoint, projectId: 'test-project' });
+    await engineFast.sendMessage('Quick lookup');
+    assert.strictEqual(recordedRequests[0].thinking, false, 'Default thinking must be false');
+    assert.strictEqual(recordedRequests[0].reasoning, false, 'Default reasoning alias must be false');
+
+    const engineDeep = new DocmdAssistantEngine({ endpoint, projectId: 'test-project', thinking: 'low' });
+    await engineDeep.sendMessage('Complex architecture question');
+    assert.strictEqual(recordedRequests[1].thinking, 'low', 'Explicit thinking opt-in must be forwarded');
+    assert.strictEqual(recordedRequests[1].reasoning, 'low', 'Explicit reasoning alias must match thinking');
+
+    console.log('✅ Test 8 Passed: Thinking default (false) and explicit opt-in verified');
+  }
+
   console.log('\n🎉 ALL DocmdAssistantEngine relay & prompt tests PASSED successfully!\n');
 } finally {
   server.close();

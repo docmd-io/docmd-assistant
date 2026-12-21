@@ -49,8 +49,10 @@ export interface AssistantOptions {
   temperature?: number;
   /** Max tokens setting */
   maxTokens?: number;
-  /** Reasoning mode toggle or level (disabled by default) */
-  reasoning?: boolean | 'none' | 'low' | 'medium' | 'high';
+  /** Thinking / reasoning mode toggle or effort level (disabled by default in docmd-assistant for fast responses) */
+  thinking?: boolean | 'none' | 'minimal' | 'low' | 'medium' | 'high';
+  /** Alias for `thinking` (disabled by default) */
+  reasoning?: boolean | 'none' | 'minimal' | 'low' | 'medium' | 'high';
   /** Custom headers for relay requests */
   headers?: Record<string, string>;
   /** Maximum characters of retrieved documentation context passed to the LLM per turn.

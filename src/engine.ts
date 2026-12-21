@@ -371,11 +371,11 @@ export class DocmdAssistantEngine {
 
   private async runAiplugLoop(opts: AssistantOptions): Promise<ChatResponse> {
     const { createLLMAdapter } = await import('aiplug');
-    const reasoningVal = opts.reasoning ?? false;
+    const thinkingVal = opts.thinking ?? opts.reasoning ?? false;
     const adapterOptions: Record<string, any> = {
       apiKey: opts.apiKey || '',
       baseURL: opts.baseURL,
-      ...(reasoningVal ? { options: { providerOptions: { reasoning: reasoningVal } } } : {})
+      thinking: thinkingVal
     };
     if (opts.provider) adapterOptions.provider = opts.provider;
     if (opts.model) adapterOptions.model = opts.model;
@@ -504,11 +504,11 @@ export class DocmdAssistantEngine {
 
   private async runAiplugStreamLoop(opts: AssistantOptions, callbacks: StreamCallbacks): Promise<ChatResponse> {
     const { createLLMAdapter } = await import('aiplug');
-    const reasoningVal = opts.reasoning ?? false;
+    const thinkingVal = opts.thinking ?? opts.reasoning ?? false;
     const adapterOptions: Record<string, any> = {
       apiKey: opts.apiKey || '',
       baseURL: opts.baseURL,
-      ...(reasoningVal ? { options: { providerOptions: { reasoning: reasoningVal } } } : {})
+      thinking: thinkingVal
     };
     if (opts.provider) adapterOptions.provider = opts.provider;
     if (opts.model) adapterOptions.model = opts.model;
@@ -671,7 +671,7 @@ export class DocmdAssistantEngine {
   // --- Multi-Turn Autonomous Tool Execution Loop (Relay Mode) ---
 
   private async runRelayLoop(endpoint: string, opts: AssistantOptions): Promise<ChatResponse> {
-    const reasoningVal = opts.reasoning ?? false;
+    const thinkingVal = opts.thinking ?? opts.reasoning ?? false;
     const registeredTools = this.getTools().map(t => ({
       name: t.name,
       description: t.description,
@@ -715,7 +715,8 @@ export class DocmdAssistantEngine {
         pageTitle: typeof document !== 'undefined' ? document.title : undefined,
         history: mappedHistory,
         systemPrompt: this.systemPrompt,
-        reasoning: reasoningVal,
+        thinking: thinkingVal,
+        reasoning: thinkingVal,
         tools: (allowTools && registeredTools.length > 0) ? registeredTools : undefined
       };
       if (turnCount > 1) {
@@ -902,7 +903,7 @@ export class DocmdAssistantEngine {
     opts: AssistantOptions,
     callbacks: StreamCallbacks
   ): Promise<ChatResponse> {
-    const reasoningVal = opts.reasoning ?? false;
+    const thinkingVal = opts.thinking ?? opts.reasoning ?? false;
     const registeredTools = this.getTools().map(t => ({
       name: t.name,
       description: t.description,
@@ -947,7 +948,8 @@ export class DocmdAssistantEngine {
         pageTitle: typeof document !== 'undefined' ? document.title : undefined,
         history: mappedHistory,
         systemPrompt: this.systemPrompt,
-        reasoning: reasoningVal,
+        thinking: thinkingVal,
+        reasoning: thinkingVal,
         tools: (allowTools && registeredTools.length > 0) ? registeredTools : undefined,
         stream: true
       };
